@@ -20,7 +20,7 @@ One crate, `video-mcp`, with a library and a binary.
     | Module | Purpose |
     |---|---|
     | `visual.rs` | change detector |
-    | `ocr.rs` | Windows WinRT OCR |
+    | `ocr.rs` | local OCR: Windows WinRT, macOS Vision |
     | `tracking.rs` | patch tracker |
     | `speech.rs` | Whisper |
     | `source.rs` | local files and opt-in yt-dlp downloads |
@@ -74,12 +74,12 @@ Rerun `./scripts/make-fixtures.ps1` and `python scripts/make-visual-fixtures.py`
 - **Stdout:** reserved for JSON-RPC; log to stderr.
 - **Native work:** runs on admitted `spawn_blocking` workers owned by `Service`. Check `Control` between packets, frames and chunks; cancellation is cooperative.
 - **Scalers:** `SwsContext` is not `Send`, so create scalers per call. Never add `unsafe impl Send`.
-- **Unsafe:** outside tests, unsafe is limited to `media::origin` and `media::display_orientation`. Any new block needs a `SAFETY:` comment.
+- **Unsafe:** outside tests, unsafe is limited to `media::origin`, `media::display_orientation` and the macOS Vision calls in `ocr::vision` that objc2 does not expose safely. Any new block needs a `SAFETY:` comment.
 - **Session drop order:** session field order is deliberate. The reader drops before the source, which may own a temporary download directory.
 
 ## Gotchas
 
-- **Platforms:** Windows and macOS (Apple silicon) are supported; Linux is untested. OCR uses Windows WinRT, and other platforms report it unavailable. The bindings target FFmpeg 8 (libavcodec 62). Homebrew's default `ffmpeg` is 9.x and unsupported, so use the side-by-side `ffmpeg@8`.
+- **Platforms:** Windows and macOS (Apple silicon) are supported; Linux is untested. OCR uses Windows WinRT on Windows and Apple Vision on macOS; other platforms report it unavailable. The bindings target FFmpeg 8 (libavcodec 62). Homebrew's default `ffmpeg` is 9.x and unsupported, so use the side-by-side `ffmpeg@8`.
 - **Short paths:** keep the Cargo target folder's full path at or under 99 characters, including in worktrees and temp clones. whisper.cpp builds through MSBuild, whose file tracker fails past 260 characters (FTK1011, then CMake's "No CMAKE_C_COMPILER could be found"). `setup.ps1` checks this up front.
 - **Locked executables:** an MCP client locks the executable it runs. Build into `./scripts/build-release.ps1 -TargetDirectory target/<new>` instead of stopping the client. Don't edit client configs such as `~/.codex/config.toml` unless asked.
 - **PowerShell redirection:** in Windows PowerShell 5.1, `$ErrorActionPreference = 'Stop'` turns a native command's redirected stderr into a fatal error. Scripts here run cargo under `'Continue'` and check `$LASTEXITCODE`; keep that pattern for any native command that writes to stderr.
