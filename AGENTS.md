@@ -38,7 +38,8 @@ One crate, `video-mcp`, with a library and a binary.
   | MCP smoke checks | `mcp-smoke.py`, `visual-smoke.py`, `watch-smoke.py`, `url-smoke.py` |
   | Shared client | `mcp_client.py` |
   | Profiling | `profile.py`, `benchmark-media.py` |
-  | Agent benchmark | `benchmark-agent.py`, `report-agent-benchmark.py` |
+  | Agent benchmark (Codex on Windows) | `benchmark-agent.py`, `report-agent-benchmark.py` |
+  | Agent benchmark (Claude Code; README numbers) | `benchmark-claude.py`, `make-benchmark-clip.py` |
 - `SKILL.md`: the agent-facing workflow for the tools. Keep it in step with tool behavior and limits.
 - Ignored: `.local/` holds the FFmpeg dev build, CMake, models, fixtures and run evidence; `target/` holds build output.
 

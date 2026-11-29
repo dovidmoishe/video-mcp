@@ -172,6 +172,38 @@ URLs are disabled by default. To enable them, install [yt-dlp](https://github.co
 - **Formats:** a single combined video/audio format and the native downloader avoid a merger subprocess. Sites that offer only separate streams may fail or give lower quality.
 - **Security:** URLs, extractors and redirects can reach the network, including local addresses. There is no network sandbox, so enable URLs only for trusted callers.
 
+## Benchmark
+
+Does the MCP help an agent compared with the tools it already has? `scripts/benchmark-claude.py` runs fresh `claude -p` sessions on the same clip in two arms:
+
+- **Baseline:** Bash with `ffmpeg`, `ffprobe` and `python3`, plus Read for viewing the frames the agent extracts.
+- **MCP:** the same tools plus this server.
+
+Each session has no skills, user settings or other MCP servers. The clip from `scripts/make-benchmark-clip.py` is a synthetic 24-second app recording with known ground truth: a 13px footer, a typed email address, small table rows, a balance that changes at 10.0 s, an error toast shown only from 17.0 to 18.5 s, and speech (whisper.cpp's `jfk.wav`). The script checks each answer for 14 exact facts.
+
+Results on macOS (Apple silicon) with Claude Opus 5.5, 3 runs per arm, medians:
+
+| | Baseline | With video-mcp |
+|---|---|---|
+| Facts found (of 14) | 13 | **14** |
+| Wall time | 72 s | **34 s** |
+| Agent turns | 19 | **9** |
+| Output tokens | 6,129 | **2,484** |
+| Cost | $0.28 | $0.28 |
+
+- **Speech:** the baseline missed it in every run, because the machine had no speech-to-text tool. All MCP runs transcribed it locally.
+- **Text and timing:** both arms read all the on-screen text, including the brief toast. Both placed the balance change and screen cuts within a frame.
+- **Speed:** with the MCP, the agent reached the same visual answers in about half the time and turns, at about the same cost. Fewer turns are offset by the images the server returns. Every MCP run used OCR.
+
+The clip is clean, high-contrast and synthetic, and 3 runs per arm is a small sample. Treat these numbers as indicative, not a general accuracy claim. To reproduce them (each Opus run costs about $0.30):
+
+```sh
+python scripts/make-benchmark-clip.py --ffmpeg "$(brew --prefix ffmpeg@8)/bin/ffmpeg"   # needs Pillow and .local/fixtures/jfk.wav
+python scripts/benchmark-claude.py --speech-model ~/.local/share/video-mcp/ggml-tiny.en.bin --pairs 3
+```
+
+The older `scripts/benchmark-agent.py` runs a similar comparison with Codex on Windows.
+
 ## Development
 
 ```powershell
