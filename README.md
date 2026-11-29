@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/dovidmoishe/video-mcp/main/scripts/
 
 - **Dependencies:** installs `ffmpeg@8`, `pkg-config` and `cmake` with Homebrew if needed. Homebrew's default `ffmpeg` is 9.x, which this server does not support yet; `ffmpeg@8` installs beside it.
 - **Where things go:** the server is built with `cargo install` into `~/.cargo/bin/video-mcp`. The speech model and build cache go in `~/.local/share/video-mcp/`.
-- **OCR:** local OCR is Windows-only for now. On macOS, `include_ocr` reports OCR as unavailable; everything else works.
+- **OCR:** local OCR uses WinRT on Windows and Apple's Vision framework on macOS. Neither needs a download or a network service.
 - **Options:** set `VIDEO_MCP_NO_SPEECH_MODEL=1` to skip the 78 MB model, or `VIDEO_MCP_REF=<branch, tag or commit>` to install another version.
 
 ### Windows 10/11 (x64)
@@ -153,7 +153,7 @@ Each returned image follows a text block giving its actual timestamp, its dimens
 
 The agent receives sampled images and text, not native video or audio perception.
 
-Local OCR uses the installed Windows user-profile language packs through WinRT, with no network service or model download; other platforms return an explicit OCR-unavailable result. Appearance tracking uses a <=192px analysis image and a bounded local search. Occlusion, similar objects, scale or shape changes and large jumps can produce loss or ambiguity. Treat OCR readings, tracks and text associations as evidence to check against the images, not as semantic recognition.
+Local OCR runs on the device with no network service or model download. On Windows it uses the installed user-profile language packs through WinRT. On macOS it uses Vision's accurate text recognizer (`VNRecognizeTextRequest`), splitting each recognized line into words with their own boxes. Other platforms return an explicit OCR-unavailable result. Appearance tracking uses a <=192px analysis image and a bounded local search. Occlusion, similar objects, scale or shape changes and large jumps can produce loss or ambiguity. Treat OCR readings, tracks and text associations as evidence to check against the images, not as semantic recognition.
 
 ## Configuration and URLs
 
@@ -172,6 +172,38 @@ URLs are disabled by default. To enable them, install [yt-dlp](https://github.co
 - **Formats:** a single combined video/audio format and the native downloader avoid a merger subprocess. Sites that offer only separate streams may fail or give lower quality.
 - **Security:** URLs, extractors and redirects can reach the network, including local addresses. There is no network sandbox, so enable URLs only for trusted callers.
 
+## Benchmark
+
+Does the MCP help an agent compared with the tools it already has? `scripts/benchmark-claude.py` runs fresh `claude -p` sessions on the same clip in two arms:
+
+- **Baseline:** Bash with `ffmpeg`, `ffprobe` and `python3`, plus Read for viewing the frames the agent extracts.
+- **MCP:** the same tools plus this server.
+
+Each session has no skills, user settings or other MCP servers. The clip from `scripts/make-benchmark-clip.py` is a synthetic 24-second app recording with known ground truth: a 13px footer, a typed email address, small table rows, a balance that changes at 10.0 s, an error toast shown only from 17.0 to 18.5 s, and speech (whisper.cpp's `jfk.wav`). The script checks each answer for 14 exact facts.
+
+Results on macOS (Apple silicon) with Claude Opus 5.5, 3 runs per arm, medians:
+
+| | Baseline | With video-mcp |
+|---|---|---|
+| Facts found (of 14) | 13 | **14** |
+| Wall time | 72 s | **34 s** |
+| Agent turns | 19 | **9** |
+| Output tokens | 6,129 | **2,484** |
+| Cost | $0.28 | $0.28 |
+
+- **Speech:** the baseline missed it in every run, because the machine had no speech-to-text tool. All MCP runs transcribed it locally.
+- **Text and timing:** both arms read all the on-screen text, including the brief toast. Both placed the balance change and screen cuts within a frame.
+- **Speed:** with the MCP, the agent reached the same visual answers in about half the time and turns, at about the same cost. Fewer turns are offset by the images the server returns. Every MCP run used OCR.
+
+The clip is clean, high-contrast and synthetic, and 3 runs per arm is a small sample. Treat these numbers as indicative, not a general accuracy claim. To reproduce them (each Opus run costs about $0.30):
+
+```sh
+python scripts/make-benchmark-clip.py --ffmpeg "$(brew --prefix ffmpeg@8)/bin/ffmpeg"   # needs Pillow and .local/fixtures/jfk.wav
+python scripts/benchmark-claude.py --speech-model ~/.local/share/video-mcp/ggml-tiny.en.bin --pairs 3
+```
+
+The older `scripts/benchmark-agent.py` runs a similar comparison with Codex on Windows.
+
 ## Development
 
 ```powershell
@@ -188,7 +220,7 @@ python scripts/visual-smoke.py --server target/release/video-mcp.exe
 python scripts/url-smoke.py --server target/debug/video-mcp.exe
 ```
 
-The ignored tests need the generated fixtures, FFmpeg, the Whisper model and `.local/fixtures/jfk.wav` (from whisper.cpp's `samples/` folder). The OCR test also needs an installed Windows OCR language and runs only on Windows.
+The ignored tests need the generated fixtures, FFmpeg, the Whisper model and `.local/fixtures/jfk.wav` (from whisper.cpp's `samples/` folder). The OCR test runs on Windows, where it needs an installed Windows OCR language, and on macOS, where Vision is built in.
 
 On macOS, first export `PKG_CONFIG_PATH="$(brew --prefix ffmpeg@8)/lib/pkgconfig"`. Run the PowerShell fixture script with PowerShell 7 (`brew install powershell`), passing Homebrew's FFmpeg 8: `pwsh scripts/make-fixtures.ps1 -FFmpeg "$(brew --prefix ffmpeg@8)/bin/ffmpeg"`, and pass the same path to `make-visual-fixtures.py --ffmpeg`. CI (`.github/workflows/ci.yml`) runs the full suite on macOS and the one-line installer on both platforms. `visual-smoke.py` and `watch-smoke.py` take their server environment from the Codex `video-local` registration, so they need the `codex` CLI. Without default features, native processing is deliberately unavailable and returns explicit errors, but the MCP schemas and pure Rust contracts still test. With FFmpeg but no Whisper build, use `--no-default-features --features native`.
 
