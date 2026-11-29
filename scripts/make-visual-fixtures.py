@@ -4,7 +4,8 @@ from PIL import Image,ImageDraw,ImageFont
 p=argparse.ArgumentParser();p.add_argument('--output',default='.local/fixtures');p.add_argument('--ffmpeg',help='default: the Windows dev build in .local, else ffmpeg on PATH');a=p.parse_args()
 out=pathlib.Path(a.output);out.mkdir(parents=True,exist_ok=True)
 bundled=pathlib.Path('.local/ffmpeg-8.0-full_build-shared/bin/ffmpeg.exe')
-ffmpeg=str(pathlib.Path(a.ffmpeg).resolve()) if a.ffmpeg else str(bundled.resolve()) if bundled.exists() else shutil.which('ffmpeg')
+# A bare name such as 'ffmpeg' is looked up on PATH; a path is made absolute.
+ffmpeg=(shutil.which(a.ffmpeg) if not any(c in a.ffmpeg for c in '/\\') else str(pathlib.Path(a.ffmpeg).resolve())) if a.ffmpeg else str(bundled.resolve()) if bundled.exists() else shutil.which('ffmpeg')
 if not ffmpeg:raise SystemExit('ffmpeg not found; pass --ffmpeg')
 fonts=['C:/Windows/Fonts/arial.ttf','/System/Library/Fonts/Supplemental/Arial.ttf','/Library/Fonts/Arial.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
 font_path=next((f for f in fonts if pathlib.Path(f).exists()),None)
