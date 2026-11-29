@@ -21,6 +21,19 @@ curl -fsSL https://raw.githubusercontent.com/dovidmoishe/video-mcp/main/scripts/
 - **OCR:** local OCR uses WinRT on Windows and Apple's Vision framework on macOS. Neither needs a download or a network service.
 - **Options:** set `VIDEO_MCP_NO_SPEECH_MODEL=1` to skip the 78 MB model, or `VIDEO_MCP_REF=<branch, tag or commit>` to install another version.
 
+### Linux (Ubuntu 26.04 or newer)
+
+Install [Rust](https://rustup.rs) and curl, then run the same installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dovidmoishe/video-mcp/main/scripts/install.sh | sh
+```
+
+- **Dependencies:** on apt systems the installer installs what is missing, with `sudo` unless you are root: `build-essential`, `pkg-config`, `cmake`, `clang`, `libclang-dev`, `tesseract-ocr`, and the FFmpeg development packages (`libavcodec-dev`, `libavformat-dev`, `libavutil-dev`, `libswscale-dev`, `libswresample-dev`).
+- **FFmpeg 8:** the server needs FFmpeg 8 (libavcodec 62). Ubuntu 26.04 is the first LTS release to package it. Debian 13 and Fedora 43 ship FFmpeg 7.1, and Debian sid ships 9.x, so neither works. On other distributions, install FFmpeg 8 development files that `pkg-config` can find (set `PKG_CONFIG_PATH` if needed), plus CMake and clang, and the installer builds against them.
+- **OCR:** local OCR runs the `tesseract` command from PATH, with English data. Without it, OCR reports unavailable and everything else works.
+- **Tested on:** Ubuntu 26.04 on x86_64 (CI) and arm64.
+
 ### Windows 10/11 (x64)
 
 Install the build tools, skipping any you already have, then open a new terminal:
@@ -58,7 +71,7 @@ PKG_CONFIG_PATH="$(brew --prefix ffmpeg@8)/lib/pkgconfig" cargo install --locked
 
 Then download [ggml-tiny.en.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin) and point `VIDEO_WHISPER_MODEL` at it if you want speech.
 - **Windows:** `cargo install` needs `FFMPEG_DIR` set to FFmpeg 8 shared development files, `LIBCLANG_PATH`, CMake on PATH, and FFmpeg's `bin` on the server's PATH at runtime. The Windows installer above sets all of that up, so prefer it.
-- **Linux:** untested. It needs FFmpeg 8 development packages that pkg-config can find, CMake and clang.
+- **Linux:** install FFmpeg 8 development packages that pkg-config can find, CMake and clang (see the Linux section above), then run `cargo install --locked --git https://github.com/dovidmoishe/video-mcp`.
 
 ### Register with your agent
 
@@ -153,7 +166,7 @@ Each returned image follows a text block giving its actual timestamp, its dimens
 
 The agent receives sampled images and text, not native video or audio perception.
 
-Local OCR runs on the device with no network service or model download. On Windows it uses the installed user-profile language packs through WinRT. On macOS it uses Vision's accurate text recognizer (`VNRecognizeTextRequest`), splitting each recognized line into words with their own boxes. Other platforms return an explicit OCR-unavailable result. Appearance tracking uses a <=192px analysis image and a bounded local search. Occlusion, similar objects, scale or shape changes and large jumps can produce loss or ambiguity. Treat OCR readings, tracks and text associations as evidence to check against the images, not as semantic recognition.
+Local OCR runs on the device with no network service or model download. On Windows it uses the installed user-profile language packs through WinRT. On macOS it uses Vision's accurate text recognizer (`VNRecognizeTextRequest`), splitting each recognized line into words with their own boxes. On Linux and other platforms it runs the `tesseract` CLI from PATH (English, `--psm 3`) and reads word boxes from its TSV output. Images 1024px or smaller are upscaled 2x first, since Tesseract misses small screen text at native size; crop small text for best results. If `tesseract` is missing, OCR reports unavailable. Appearance tracking uses a <=192px analysis image and a bounded local search. Occlusion, similar objects, scale or shape changes and large jumps can produce loss or ambiguity. Treat OCR readings, tracks and text associations as evidence to check against the images, not as semantic recognition.
 
 ## Configuration and URLs
 
@@ -220,9 +233,9 @@ python scripts/visual-smoke.py --server target/release/video-mcp.exe
 python scripts/url-smoke.py --server target/debug/video-mcp.exe
 ```
 
-The ignored tests need the generated fixtures, FFmpeg, the Whisper model and `.local/fixtures/jfk.wav` (from whisper.cpp's `samples/` folder). The OCR test runs on Windows, where it needs an installed Windows OCR language, and on macOS, where Vision is built in.
+The ignored tests need the generated fixtures, FFmpeg, the Whisper model and `.local/fixtures/jfk.wav` (from whisper.cpp's `samples/` folder). The OCR test needs an installed Windows OCR language on Windows and `tesseract` on Linux; on macOS, Vision is built in.
 
-On macOS, first export `PKG_CONFIG_PATH="$(brew --prefix ffmpeg@8)/lib/pkgconfig"`. Run the PowerShell fixture script with PowerShell 7 (`brew install powershell`), passing Homebrew's FFmpeg 8: `pwsh scripts/make-fixtures.ps1 -FFmpeg "$(brew --prefix ffmpeg@8)/bin/ffmpeg"`, and pass the same path to `make-visual-fixtures.py --ffmpeg`. CI (`.github/workflows/ci.yml`) runs the full suite on macOS and the one-line installer on both platforms. `visual-smoke.py` and `watch-smoke.py` take their server environment from the Codex `video-local` registration, so they need the `codex` CLI. Without default features, native processing is deliberately unavailable and returns explicit errors, but the MCP schemas and pure Rust contracts still test. With FFmpeg but no Whisper build, use `--no-default-features --features native`.
+On macOS, first export `PKG_CONFIG_PATH="$(brew --prefix ffmpeg@8)/lib/pkgconfig"`. Run the PowerShell fixture script with PowerShell 7 (`brew install powershell`), passing Homebrew's FFmpeg 8: `pwsh scripts/make-fixtures.ps1 -FFmpeg "$(brew --prefix ffmpeg@8)/bin/ffmpeg"`, and pass the same path to `make-visual-fixtures.py --ffmpeg`. On Linux, use FFmpeg 8 from the distro (Ubuntu 26.04: the packages above plus `ffmpeg`) and the portable [PowerShell 7](https://github.com/PowerShell/PowerShell/releases) build for the fixture script. CI (`.github/workflows/ci.yml`) runs the one-line installer on all three platforms, plus the full suite on macOS and on Linux, in an Ubuntu 26.04 container. `visual-smoke.py` and `watch-smoke.py` take their server environment from the Codex `video-local` registration, so they need the `codex` CLI. Without default features, native processing is deliberately unavailable and returns explicit errors, but the MCP schemas and pure Rust contracts still test. With FFmpeg but no Whisper build, use `--no-default-features --features native`.
 
 Profiling calls the server over MCP with the environment above:
 

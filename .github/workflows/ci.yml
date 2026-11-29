@@ -61,6 +61,56 @@ jobs:
           export VIDEO_WHISPER_MODEL="$HOME/.local/share/video-mcp/ggml-tiny.en.bin"
           python scripts/mcp-smoke.py --server "$HOME/.cargo/bin/video-mcp"
 
+  linux:
+    name: Linux (one-line install, tests)
+    runs-on: ubuntu-24.04
+    # Ubuntu 26.04 is the first LTS that packages FFmpeg 8 (libavcodec 62).
+    container: ubuntu:26.04
+    timeout-minutes: 90
+    env:
+      VIDEO_MCP_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+      DEBIAN_FRONTEND: noninteractive
+      # The portable PowerShell build below runs without ICU.
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+    steps:
+      - name: Base tools (the installer adds the build and FFmpeg packages)
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git ffmpeg python3 python3-pil fonts-dejavu-core
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - name: One-line installer (cargo install from GitHub at this commit)
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/$VIDEO_MCP_REF/scripts/install.sh" | sh
+
+      - name: Lint
+        run: |
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Fixtures
+        run: |
+          mkdir -p /opt/pwsh
+          curl -fsSL --retry 5 -o /tmp/pwsh.tar.gz https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/powershell-7.7.0-linux-x64.tar.gz
+          tar -xzf /tmp/pwsh.tar.gz -C /opt/pwsh
+          /opt/pwsh/pwsh -NoProfile -File scripts/make-fixtures.ps1 -FFmpeg ffmpeg
+          python3 scripts/make-visual-fixtures.py --ffmpeg ffmpeg
+          curl -fsSL -o .local/fixtures/jfk.wav https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav
+
+      - name: Tests, including native, fixture, OCR and speech tests
+        run: |
+          export VIDEO_FIXTURES="$PWD/.local/fixtures"
+          export VIDEO_WHISPER_MODEL="$HOME/.local/share/video-mcp/ggml-tiny.en.bin"
+          cargo test --locked -- --include-ignored
+          cargo test --locked --no-default-features
+
+      - name: MCP smoke test of the installed server
+        run: |
+          export VIDEO_WHISPER_MODEL="$HOME/.local/share/video-mcp/ggml-tiny.en.bin"
+          python3 scripts/mcp-smoke.py --server "$HOME/.cargo/bin/video-mcp"
+
   windows:
     name: Windows (one-line install)
     runs-on: windows-2022

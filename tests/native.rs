@@ -727,9 +727,8 @@ async fn regional_scan_returns_actual_brief_event_images_and_gradual_hints() {
     service.close_video(slow.video_id).await.unwrap();
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
-#[ignore = "requires visual fixtures, FFmpeg and local OCR (a Windows OCR language or macOS Vision)"]
+#[ignore = "requires visual fixtures, FFmpeg and local OCR (a Windows OCR language, macOS Vision, or tesseract on PATH elsewhere)"]
 async fn local_ocr_reads_changed_numbers_and_tracks_text() {
     use video_mcp::{detail::DetailRequest, service::Service};
     let service = Service::new(1, Default::default(), None, 4).unwrap();

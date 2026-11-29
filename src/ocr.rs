@@ -5,9 +5,9 @@ use crate::control::Control;
 use serde::Serialize;
 
 /// Per-frame bounds shared by every OCR backend.
-#[cfg(all(feature = "native", any(windows, target_os = "macos")))]
+#[cfg(feature = "native")]
 const MAX_WORDS: usize = 512;
-#[cfg(all(feature = "native", any(windows, target_os = "macos")))]
+#[cfg(feature = "native")]
 const MAX_TEXT_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,13 +114,7 @@ pub(crate) fn read(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (pixels, width, height, source_region);
-        Ok(TextReading {
-            status: "unavailable: local OCR is not built on this platform".into(),
-            language: None,
-            words: Vec::new(),
-            truncated: false,
-        })
+        tesseract::read(pixels, width, height, source_region, control)
     }
 }
 
@@ -320,6 +314,231 @@ mod vision {
                 assert!((got - want).abs() < 1e-9, "{r:?}");
             }
             assert!(r.validate().is_ok());
+        }
+    }
+}
+
+/// Tesseract, run as the `tesseract` CLI found on PATH. It is an optional runtime
+/// dependency: without it, OCR reports unavailable and everything else works.
+#[cfg(all(feature = "native", not(any(windows, target_os = "macos"))))]
+mod tesseract {
+    use super::{MAX_TEXT_BYTES, MAX_WORDS, TextReading, TextWord};
+    use crate::{Region, control::Control};
+    use std::{
+        io::{ErrorKind, Read, Write},
+        process::{Command, Stdio},
+        thread,
+        time::Duration,
+    };
+
+    const LANGUAGE: &str = "eng";
+
+    pub(super) fn read(
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        source_region: Region,
+        control: &Control,
+    ) -> anyhow::Result<TextReading> {
+        let image = image::RgbImage::from_raw(width, height, pixels.to_vec())
+            .ok_or_else(|| anyhow::anyhow!("OCR pixels do not match their dimensions"))?;
+        // Tesseract misses small UI text at screen resolution; doubling images up to
+        // 1024px (so at most 2048px) recovers it. Boxes are normalized, so scale cancels.
+        let image = if width.max(height) <= 1024 {
+            image::imageops::resize(
+                &image,
+                width * 2,
+                height * 2,
+                image::imageops::FilterType::CatmullRom,
+            )
+        } else {
+            image
+        };
+        let (w, h) = image.dimensions();
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        ppm.extend_from_slice(image.as_raw());
+        control.check()?;
+        let mut child = match Command::new("tesseract")
+            .args(["stdin", "stdout", "-l", LANGUAGE, "--psm", "3", "tsv"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(unavailable(
+                    "tesseract not found on PATH; install tesseract-ocr".into(),
+                ));
+            }
+            Err(e) => return Ok(unavailable(format!("could not start tesseract: {e}"))),
+        };
+        let (mut stdin, mut stdout, mut stderr) = (
+            child.stdin.take().expect("piped"),
+            child.stdout.take().expect("piped"),
+            child.stderr.take().expect("piped"),
+        );
+        let (status, tsv, errors) = thread::scope(|scope| {
+            // Pipes are drained on their own threads so a full buffer cannot stall the child.
+            scope.spawn(move || {
+                let _ = stdin.write_all(&ppm);
+            });
+            let out = scope.spawn(move || {
+                let mut text = String::new();
+                stdout.read_to_string(&mut text).map(|_| text)
+            });
+            let err = scope.spawn(move || {
+                let mut text = String::new();
+                let _ = stderr.read_to_string(&mut text);
+                text
+            });
+            let status = loop {
+                if let Err(e) = control.check() {
+                    // Killing closes the pipes, so the reader threads finish.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(e);
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ok(status),
+                    Ok(None) => thread::sleep(Duration::from_millis(5)),
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(e.into());
+                    }
+                }
+            };
+            (
+                status,
+                out.join().expect("tesseract stdout reader"),
+                err.join().expect("tesseract stderr reader"),
+            )
+        });
+        let status = status?;
+        if !status.success() {
+            let detail = errors.lines().last().unwrap_or("").trim();
+            return Ok(unavailable(format!(
+                "tesseract failed ({status}){}{detail}",
+                if detail.is_empty() { "" } else { ": " }
+            )));
+        }
+        let (words, truncated) = parse_tsv(&tsv?, w, h, source_region);
+        Ok(TextReading {
+            status: "recognized_unverified".into(),
+            language: Some(LANGUAGE.into()),
+            words,
+            truncated,
+        })
+    }
+
+    fn unavailable(reason: String) -> TextReading {
+        TextReading {
+            status: format!("unavailable: {reason}"),
+            language: None,
+            words: Vec::new(),
+            truncated: false,
+        }
+    }
+
+    /// Word rows (level 5) of Tesseract's TSV, in pixels of the `width`x`height`
+    /// image it read, mapped to full-frame regions through the crop.
+    fn parse_tsv(
+        tsv: &str,
+        width: u32,
+        height: u32,
+        source_region: Region,
+    ) -> (Vec<TextWord>, bool) {
+        let (width, height) = (f64::from(width), f64::from(height));
+        let mut words = Vec::new();
+        let mut bytes = 0;
+        for row in tsv.lines().skip(1) {
+            let cols: Vec<&str> = row.splitn(12, '\t').collect();
+            let [level, .., left, top, w, h, conf, text] = cols[..] else {
+                continue;
+            };
+            let text = text.trim();
+            let number = |s: &str| s.trim().parse::<f64>().ok();
+            let (Some(left), Some(top), Some(w), Some(h), Some(conf)) = (
+                number(left),
+                number(top),
+                number(w),
+                number(h),
+                number(conf),
+            ) else {
+                continue;
+            };
+            if level != "5" || text.is_empty() || conf < 0.0 {
+                continue;
+            }
+            if words.len() >= MAX_WORDS || bytes + text.len() > MAX_TEXT_BYTES {
+                return (words, true);
+            }
+            let x0 = (left / width).clamp(0.0, 1.0);
+            let y0 = (top / height).clamp(0.0, 1.0);
+            let x1 = ((left + w) / width).clamp(0.0, 1.0);
+            let y1 = ((top + h) / height).clamp(0.0, 1.0);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            bytes += text.len();
+            words.push(TextWord {
+                text: text.to_owned(),
+                region: Region {
+                    x: source_region.x + x0 * source_region.width,
+                    y: source_region.y + y0 * source_region.height,
+                    width: (x1 - x0) * source_region.width,
+                    height: (y1 - y0) * source_region.height,
+                },
+            });
+        }
+        (words, false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const TSV: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
+            1\t1\t0\t0\t0\t0\t0\t0\t400\t200\t-1\t\n\
+            4\t1\t1\t1\t1\t0\t40\t20\t200\t40\t-1\t\n\
+            5\t1\t1\t1\t1\t1\t40\t20\t120\t40\t91.5\tBALANCE\n\
+            5\t1\t1\t1\t1\t2\t180\t20\t60\t40\t88\t248.00\n\
+            5\t1\t1\t1\t1\t3\t250\t20\t10\t40\t95\t \n";
+
+        #[test]
+        fn word_rows_map_through_the_crop() {
+            let crop = Region {
+                x: 0.5,
+                y: 0.5,
+                width: 0.5,
+                height: 0.5,
+            };
+            let (words, truncated) = parse_tsv(TSV, 400, 200, crop);
+            assert!(!truncated);
+            let texts: Vec<_> = words.iter().map(|w| w.text.as_str()).collect();
+            assert_eq!(texts, ["BALANCE", "248.00"]);
+            let r = words[0].region;
+            for (got, want) in [(r.x, 0.55), (r.y, 0.55), (r.width, 0.15), (r.height, 0.1)] {
+                assert!((got - want).abs() < 1e-9, "{r:?}");
+            }
+            assert!(words.iter().all(|w| w.region.validate().is_ok()));
+        }
+
+        #[test]
+        fn word_limit_truncates() {
+            let mut tsv = String::from("header\n");
+            for _ in 0..=MAX_WORDS {
+                tsv.push_str("5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t90\tw\n");
+            }
+            let full = Region {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            };
+            let (words, truncated) = parse_tsv(&tsv, 100, 100, full);
+            assert_eq!((words.len(), truncated), (MAX_WORDS, true));
         }
     }
 }

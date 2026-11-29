@@ -1,9 +1,10 @@
 #!/bin/sh
-# One-line installer for macOS (Linux is best-effort and untested):
+# One-line installer for macOS and Linux:
 #
 #   curl -fsSL https://raw.githubusercontent.com/dovidmoishe/video-mcp/main/scripts/install.sh | sh
 #
-# Installs Homebrew packages if needed, builds video-mcp with cargo, downloads the
+# Installs Homebrew packages (macOS) or apt packages (Debian/Ubuntu) if needed,
+# builds video-mcp with cargo, downloads the
 # Whisper speech model, checks that the server starts, and prints agent registration
 # commands. Safe to rerun; finished steps are skipped.
 #
@@ -28,6 +29,47 @@ sha256_of() {
         shasum -a 256 "$1" | cut -d ' ' -f 1
     else
         sha256sum "$1" | cut -d ' ' -f 1
+    fi
+}
+
+# FFmpeg 8 headers come from the distro. Ubuntu 26.04 and newer package them; on
+# apt systems install whatever is missing (tesseract-ocr is the optional OCR engine).
+linux_prerequisites() {
+    if command -v apt-get >/dev/null 2>&1; then
+        packages=""
+        for package in build-essential pkg-config cmake clang libclang-dev libavcodec-dev \
+            libavformat-dev libavutil-dev libswscale-dev libswresample-dev tesseract-ocr; do
+            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'ok installed' || packages="$packages $package"
+        done
+        if [ -n "$packages" ]; then
+            candidate="$(apt-cache policy libavcodec-dev 2>/dev/null | sed -n 's/^ *Candidate: //p')"
+            case "$candidate" in
+                *:8.* | 8.*) ;;
+                *) say "This distribution's libavcodec-dev is ${candidate:-unavailable}, not FFmpeg 8; Ubuntu 26.04 or newer packages it" ;;
+            esac
+            if [ "$(id -u)" = 0 ]; then
+                sudo=""
+            elif command -v sudo >/dev/null 2>&1; then
+                sudo="sudo"
+            else
+                sudo="missing"
+            fi
+            if [ "$sudo" = missing ]; then
+                add_missing "apt packages (run as root):$packages"
+            else
+                say "Installing with apt:$packages"
+                $sudo apt-get update -qq </dev/null
+                # shellcheck disable=SC2086 # Word splitting is intended.
+                DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y -qq --no-install-recommends $packages </dev/null \
+                    || add_missing "apt packages:$packages"
+            fi
+        fi
+    else
+        for tool in pkg-config cmake clang cc; do
+            command -v "$tool" >/dev/null 2>&1 || add_missing "$tool"
+        done
+        command -v tesseract >/dev/null 2>&1 \
+            || say "Optional: install tesseract (with English data) for local OCR"
     fi
 }
 
@@ -63,9 +105,7 @@ main() {
             fi
             ;;
         Linux)
-            say "Linux is untested: you need FFmpeg 8 development packages, pkg-config, CMake and clang"
-            command -v pkg-config >/dev/null 2>&1 || add_missing "pkg-config"
-            command -v cmake >/dev/null 2>&1 || add_missing "CMake"
+            linux_prerequisites
             ;;
         *)
             fail "unsupported system $(uname -s); on Windows run scripts/install.ps1"
@@ -156,7 +196,11 @@ Server log: $(cat "$log")" ;;
         printf 'Claude Code:\n  claude mcp add video-local -s user -- "%s"\n\n' "$bin"
         env_json="{}"
     fi
-    printf 'Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json), Cursor (~/.cursor/mcp.json) and other JSON clients:\n'
+    if [ "$(uname -s)" = Darwin ]; then
+        printf 'Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json), Cursor (~/.cursor/mcp.json) and other JSON clients:\n'
+    else
+        printf 'Cursor (~/.cursor/mcp.json) and other JSON clients:\n'
+    fi
     printf '{\n  "mcpServers": {\n    "video-local": {\n      "command": "%s",\n      "args": [],\n      "env": %s\n    }\n  }\n}\n\n' "$bin" "$env_json"
     printf 'Optional: give the agent the video workflow (use ~/.claude/skills for Claude Code):\n'
     printf '  mkdir -p ~/.codex/skills/understand-video && curl -fsSL %s/%s/SKILL.md -o ~/.codex/skills/understand-video/SKILL.md\n' "$RAW_URL" "$ref"

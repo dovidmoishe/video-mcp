@@ -25,7 +25,7 @@ pub struct DetailRequest {
     #[serde(default = "height_default")]
     #[schemars(range(min = 1, max = 2048))]
     pub max_height: u32,
-    /// Opt-in local OCR (Windows WinRT, macOS Vision); words must be checked against returned images.
+    /// Opt-in local OCR (Windows WinRT, macOS Vision, Tesseract elsewhere); words must be checked against returned images.
     #[serde(default)]
     pub include_ocr: bool,
 }
